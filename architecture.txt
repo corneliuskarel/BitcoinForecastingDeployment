@@ -1,0 +1,588 @@
+# Bitcoin AI Trading Dashboard - System Architecture
+
+## 🏗️ High-Level Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    Streamlit Frontend                        │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
+│  │   Sidebar    │  │  Main Chart  │  │Model Compare │      │
+│  │   Controls   │  │   (Plotly)   │  │   (Cards)    │      │
+│  └──────────────┘  └──────────────┘  └──────────────┘      │
+└─────────────────────────────────────────────────────────────┘
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                   Application Layer                          │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │                    app_v2.py                         │   │
+│  │  - Session state management                          │   │
+│  │  - UI rendering logic                                │   │
+│  │  - Event handlers                                    │   │
+│  └──────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────┘
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                   Business Logic Layer                       │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
+│  │model_        │  │data_         │  │  utils/      │      │
+│  │predictor.py  │  │fetcher.py    │  │  - metrics   │      │
+│  │              │  │              │  │  - alerts    │      │
+│  │- Load models │  │- Yahoo API   │  │  - export    │      │
+│  │- Predictions │  │- Data merge  │  └──────────────┘      │
+│  └──────────────┘  └──────────────┘                         │
+└─────────────────────────────────────────────────────────────┘
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                      Data Layer                              │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
+│  │   Models     │  │  Historical  │  │    Cache     │      │
+│  │models_fase2/ │  │     data/    │  │   cache/     │      │
+│  │              │  │              │  │              │      │
+│  │- .joblib     │  │- 2020-2024   │  │- Predictions │      │
+│  │- .pt/.pth    │  │- 2025        │  │- Live data   │      │
+│  └──────────────┘  └──────────────┘  └──────────────┘      │
+└─────────────────────────────────────────────────────────────┘
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                   External Services                          │
+│                                                               │
+│           Yahoo Finance API (BTC-USD)                        │
+│           https://query1.finance.yahoo.com/...               │
+└─────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 📊 Data Flow Diagram
+
+### 1. Initial Load Flow
+
+```
+User Opens Dashboard
+        ▼
+┌───────────────────┐
+│ app_v2.py starts  │
+└─────────┬─────────┘
+          ▼
+    Check cache
+          ▼
+┌─────────────────────────────────┐
+│ Load models (if not cached)     │
+│ - SARIMAX model + scaler         │
+│ - ARIMAX model + scaler          │
+│ - LSTM model + scalers           │
+└─────────┬───────────────────────┘
+          ▼
+┌─────────────────────────────────┐
+│ Load historical data             │
+│ - finbert_2020-2024_results.csv │
+│ - finbert_2025_results.csv      │
+└─────────┬───────────────────────┘
+          ▼
+┌─────────────────────────────────┐
+│ Fetch live data (Yahoo Finance) │
+│ - Current BTC price              │
+│ - Price change %                 │
+└─────────┬───────────────────────┘
+          ▼
+┌─────────────────────────────────┐
+│ Merge historical + live          │
+└─────────┬───────────────────────┘
+          ▼
+┌─────────────────────────────────┐
+│ Display initial state            │
+│ - Historical chart only          │
+│ - No predictions                 │
+│ - Current price in sidebar       │
+└───────────────────────────────────┘
+```
+
+### 2. User Selects Models Flow
+
+```
+User selects SARIMAX + ARIMAX
+        ▼
+┌───────────────────────────────┐
+│ app_v2.py event handler       │
+│ - Update session state        │
+│ - selected_models = [...]     │
+└─────────┬─────────────────────┘
+          ▼
+┌───────────────────────────────┐
+│ model_predictor.py            │
+│ - Check cache for refit=7d    │
+└─────────┬─────────────────────┘
+          ▼
+    Cache exists?
+     /          \
+   YES           NO
+    ▼             ▼
+Load cache    Generate predictions
+    │             │ (slow, 30-60s)
+    │             │ Save to cache
+    └─────┬───────┘
+          ▼
+┌───────────────────────────────┐
+│ Return predictions dict       │
+│ {                             │
+│   'sarimax': [95k, 96k, ...], │
+│   'arimax':  [94k, 95k, ...]  │
+│ }                             │
+└─────────┬─────────────────────┘
+          ▼
+┌───────────────────────────────┐
+│ Update chart with predictions │
+│ - Add SARIMAX line (purple)   │
+│ - Add ARIMAX line (pink)      │
+└─────────┬─────────────────────┘
+          ▼
+┌───────────────────────────────┐
+│ Update model comparison cards │
+│ - Show 2 columns (dynamic)    │
+│ - Display RMSE, MAE, MAPE     │
+└───────────────────────────────┘
+```
+
+### 3. Auto-Refresh Flow
+
+```
+Every 5 minutes (if enabled)
+        ▼
+┌───────────────────────────────┐
+│ Fetch new live data           │
+└─────────┬─────────────────────┘
+          ▼
+    Price changed?
+     /          \
+   YES           NO
+    ▼             ▼
+Check alert    Skip alert
+threshold       │
+    │            │
+    ▼            │
+Price change    │
+> threshold?    │
+    │            │
+   YES           │
+    ▼            │
+Display alert   │
+"🚨 BTC -7%!"   │
+    └────┬───────┘
+         ▼
+┌───────────────────────────────┐
+│ Update chart with new data    │
+└─────────┬─────────────────────┘
+          ▼
+┌───────────────────────────────┐
+│ Re-run predictions (if auto)  │
+└───────────────────────────────┘
+```
+
+### 4. Export Flow
+
+```
+User clicks "Download CSV"
+        ▼
+┌───────────────────────────────┐
+│ utils/export.py               │
+│ - Collect predictions         │
+│ - Merge with actual prices    │
+│ - Add sentiment scores        │
+└─────────┬─────────────────────┘
+          ▼
+┌───────────────────────────────┐
+│ Create DataFrame              │
+│ Columns:                      │
+│ - Date                        │
+│ - Actual_Price                │
+│ - SARIMAX_Pred (if selected)  │
+│ - ARIMAX_Pred (if selected)   │
+│ - LSTM_Pred (if selected)     │
+│ - Sentiment_Score             │
+└─────────┬─────────────────────┘
+          ▼
+┌───────────────────────────────┐
+│ Generate CSV file             │
+│ filename:                     │
+│ btc_predictions_20250107.csv  │
+└─────────┬─────────────────────┘
+          ▼
+┌───────────────────────────────┐
+│ Streamlit download button     │
+│ User saves to local           │
+└───────────────────────────────┘
+```
+
+---
+
+## 🗂️ File Structure
+
+```
+arsenal/
+│
+├── app_v2.py                          # 🎯 Main dashboard (400-500 lines)
+│   ├── page_config()
+│   ├── load_resources()              # Models + data
+│   ├── render_sidebar()              # Controls
+│   ├── render_main_content()         # Chart + cards
+│   ├── handle_model_selection()
+│   ├── handle_export()
+│   └── auto_refresh_handler()
+│
+├── config.py                          # ⚙️ Configuration (100 lines)
+│   ├── MODEL_PATHS
+│   ├── YAHOO_CONFIG
+│   ├── ALERT_CONFIG
+│   ├── CHART_CONFIG
+│   └── EXPORT_CONFIG
+│
+├── data_fetcher.py                    # 📊 Data management (200 lines)
+│   ├── fetch_yahoo_finance()
+│   ├── get_latest_price()
+│   ├── merge_historical_live()
+│   └── calculate_price_change()
+│
+├── model_predictor.py                 # 🤖 Prediction engine (300 lines)
+│   ├── class ModelPredictor
+│   ├── class SARIMAXPredictor
+│   ├── class ARIMAXPredictor
+│   ├── class LSTMPredictor
+│   ├── load_all_predictors()
+│   ├── get_predictions()
+│   └── cache_predictions()
+│
+├── utils/
+│   ├── __init__.py
+│   ├── metrics.py                     # 📈 Metrics (80 lines)
+│   │   ├── calculate_rmse()
+│   │   ├── calculate_mae()
+│   │   ├── calculate_mape()
+│   │   └── get_accuracy_badge()
+│   │
+│   ├── alerts.py                      # 🚨 Alerts (100 lines)
+│   │   ├── check_price_alerts()
+│   │   ├── generate_alert_message()
+│   │   └── display_alert()
+│   │
+│   └── export.py                      # 💾 Export (80 lines)
+│       ├── prepare_export_df()
+│       └── export_to_csv()
+│
+├── precompute_predictions.py          # 🔄 Cache generator (150 lines)
+│   └── Generate predictions for all refit windows
+│
+├── models_fase2/                      # 🧠 Trained models
+│   ├── sarimax_best_compound+lags_log_close_model.joblib
+│   ├── sarimax_best_compound+lags_log_close_scaler.joblib
+│   ├── arimax_best_compound+lags_log_close_model.joblib
+│   ├── arimax_best_compound+lags_log_close_scaler.joblib
+│   ├── lstm_best_compound+lags_log_return_model.pt
+│   ├── lstm_best_compound+lags_log_return_scaler_X.joblib
+│   └── lstm_best_compound+lags_log_return_scaler_y.joblib
+│
+├── data/                              # 📂 Historical data
+│   ├── finbert_2020-2024_results.csv
+│   ├── finbert_2025_results.csv
+│   └── live_data.csv                  # Auto-generated
+│
+├── cache/                             # ⚡ Pre-computed predictions
+│   ├── sarimax_1d.pkl
+│   ├── sarimax_7d.pkl
+│   ├── sarimax_14d.pkl
+│   ├── arimax_1d.pkl
+│   ├── arimax_7d.pkl
+│   ├── arimax_14d.pkl
+│   ├── lstm_1d.pkl
+│   ├── lstm_7d.pkl
+│   └── lstm_14d.pkl
+│
+├── .streamlit/
+│   └── config.toml                    # Theme settings
+│
+├── requirements.txt
+├── PLAN.md
+├── ARCHITECTURE.md
+└── README.md
+```
+
+---
+
+## 🔄 State Management
+
+### Session State Variables
+
+```python
+st.session_state = {
+    # Models (cached, loaded once)
+    'models': {
+        'sarimax': {...},
+        'arimax': {...},
+        'lstm': {...}
+    },
+    
+    # Data (cached with TTL)
+    'df_historical': DataFrame,
+    'df_live': DataFrame,
+    'df_merged': DataFrame,
+    
+    # Live price (TTL: 1 hour)
+    'current_price': 92643.21,
+    'price_change_pct': 2.35,
+    'last_price_update': datetime,
+    
+    # User selections
+    'selected_models': ['sarimax', 'arimax'],
+    'refit_window': 7,
+    'forecast_days': 30,
+    'alert_threshold': 5.0,
+    'auto_refresh': True,
+    
+    # Predictions (cached per selection)
+    'predictions': {
+        'sarimax': [95000, 96000, ...],
+        'arimax': [94000, 95000, ...]
+    },
+    
+    # UI state
+    'show_export': True,
+    'last_alert': datetime,
+    'alert_dismissed': False
+}
+```
+
+---
+
+## 🚀 Performance Optimizations
+
+### 1. Caching Strategy
+
+```python
+# Heavy resources (load once)
+@st.cache_resource
+def load_models():
+    # Takes 5-10s, cache forever
+    pass
+
+# Data (refresh periodically)
+@st.cache_data(ttl=3600)  # 1 hour
+def load_historical_data():
+    # Takes 1-2s, refresh hourly
+    pass
+
+@st.cache_data(ttl=3600)  # 1 hour
+def fetch_live_data():
+    # API call, refresh hourly
+    pass
+
+# Predictions (per configuration)
+@st.cache_data
+def get_cached_predictions(model, refit, days):
+    # Load from pickle if exists
+    pass
+```
+
+### 2. Lazy Loading
+
+```python
+# Only load what's needed
+if len(selected_models) > 0:
+    predictions = get_predictions(...)
+    render_chart(predictions)
+    render_model_cards(predictions)
+else:
+    render_empty_state()
+```
+
+### 3. Debouncing
+
+```python
+# Prevent excessive updates on slider changes
+import time
+
+if 'last_slider_update' not in st.session_state:
+    st.session_state.last_slider_update = time.time()
+
+forecast_days = st.slider(...)
+
+if time.time() - st.session_state.last_slider_update > 0.3:
+    # Update predictions
+    st.session_state.last_slider_update = time.time()
+```
+
+---
+
+## 🔐 Error Handling
+
+### 1. Model Loading Failures
+
+```python
+try:
+    models = load_all_models()
+except Exception as e:
+    st.error("❌ Failed to load models")
+    st.info("💡 Click 'Reload Models' button")
+    st.stop()
+```
+
+### 2. API Failures
+
+```python
+try:
+    live_data = fetch_yahoo_finance()
+except Exception as e:
+    st.warning("⚠️ Yahoo Finance unavailable")
+    st.info("Using last known price")
+    live_data = load_cached_live_data()
+```
+
+### 3. Prediction Failures
+
+```python
+try:
+    predictions = model.predict(...)
+except Exception as e:
+    st.error(f"❌ {model_name} prediction failed")
+    predictions = None  # Skip this model
+```
+
+---
+
+## 📱 Responsive Design
+
+### Desktop (> 1200px)
+```
+┌────────────┬──────────────────────────────────┐
+│  Sidebar   │         Main Content             │
+│            │  ┌────────────────────────────┐  │
+│  Controls  │  │     Chart (full width)     │  │
+│            │  └────────────────────────────┘  │
+│            │  ┌────────┬────────┬────────┐   │
+│            │  │Model 1 │Model 2 │Model 3 │   │
+│            │  └────────┴────────┴────────┘   │
+└────────────┴──────────────────────────────────┘
+```
+
+### Tablet (768px - 1200px)
+```
+┌────────────┬──────────────────────┐
+│  Sidebar   │   Main Content       │
+│            │  ┌────────────────┐  │
+│  Controls  │  │     Chart      │  │
+│            │  └────────────────┘  │
+│            │  ┌────────┬────────┐ │
+│            │  │Model 1 │Model 2 │ │
+│            │  └────────┴────────┘ │
+│            │  ┌────────┐          │
+│            │  │Model 3 │          │
+│            │  └────────┘          │
+└────────────┴──────────────────────┘
+```
+
+### Mobile (< 768px)
+```
+┌────────────────────────┐
+│  ☰ Menu (collapsed)    │
+├────────────────────────┤
+│       Chart            │
+│                        │
+│                        │
+├────────────────────────┤
+│      Model 1           │
+├────────────────────────┤
+│      Model 2           │
+├────────────────────────┤
+│      Model 3           │
+└────────────────────────┘
+```
+
+---
+
+## 🧪 Testing Strategy
+
+### Unit Tests
+```python
+# test_data_fetcher.py
+def test_fetch_yahoo_finance():
+    data = fetch_yahoo_finance()
+    assert 'Close' in data.columns
+    assert len(data) > 0
+
+# test_metrics.py
+def test_calculate_rmse():
+    actual = [100, 200, 300]
+    pred = [110, 190, 310]
+    rmse = calculate_rmse(actual, pred)
+    assert rmse > 0
+```
+
+### Integration Tests
+```python
+# test_model_predictor.py
+def test_full_prediction_flow():
+    predictor = SARIMAXPredictor()
+    predictor.load_model('models_fase2/...')
+    predictions = predictor.predict(df, 30)
+    assert len(predictions) == 30
+```
+
+### UI Tests (Manual)
+```
+✓ Sidebar controls update state
+✓ Model selection filters predictions
+✓ Chart renders correctly
+✓ Export generates valid CSV
+✓ Alerts trigger on threshold
+```
+
+---
+
+## 🌐 Deployment Configuration
+
+### Streamlit Cloud
+```toml
+# .streamlit/config.toml
+[theme]
+primaryColor = "#f97316"
+backgroundColor = "#0f172a"
+secondaryBackgroundColor = "#1e293b"
+textColor = "#f1f5f9"
+
+[server]
+maxUploadSize = 50
+enableCORS = false
+```
+
+### Environment Variables (optional)
+```bash
+YAHOO_FINANCE_API_KEY=...  # If using premium
+ALERT_EMAIL=...             # For email notifications
+LOG_LEVEL=INFO
+```
+
+---
+
+## 📊 Monitoring & Logging
+
+### Key Metrics to Track
+```python
+# Log to file or cloud service
+- Model load time
+- Prediction generation time
+- API response time (Yahoo Finance)
+- User interactions (model selections)
+- Error rates
+- Cache hit rates
+```
+
+### Example Logging
+```python
+import logging
+
+logging.info(f"Model loaded in {duration}s")
+logging.warning(f"Yahoo API failed, using cache")
+logging.error(f"Prediction failed: {error}")
+```
+
+---
+
+**Next Step:** Generate config.py with all constants

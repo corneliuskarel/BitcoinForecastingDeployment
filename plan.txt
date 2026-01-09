@@ -1,0 +1,461 @@
+# Bitcoin AI Trading Dashboard - Implementation Plan
+
+## 🎯 Project Overview
+
+**Goal:** Refactor Streamlit dashboard untuk Bitcoin price prediction dengan real trader experience
+
+**Timeline:** 1-2 days implementation + testing
+
+---
+
+## 📋 Phase 1: Core Infrastructure (Priority: CRITICAL)
+
+### 1.1 Configuration System
+**File:** `config.py`
+
+```python
+FEATURES:
+- Model paths and names
+- Yahoo Finance settings (ticker, interval)
+- Alert thresholds (default 5%, 10%)
+- Refit window options (1, 7, 14 days)
+- Chart settings (colors, height)
+- Export format specifications
+```
+
+**Status:** ✅ Ready to implement
+
+---
+
+### 1.2 Live Data Integration
+**File:** `data_fetcher.py`
+
+```python
+FUNCTIONS:
+1. fetch_yahoo_finance()
+   - Get BTC-USD daily close data
+   - Handle market closed scenarios
+   - Cache with TTL (1 hour)
+   
+2. merge_historical_live()
+   - Combine finbert CSVs + live data
+   - Remove duplicates
+   - Sort by date
+   
+3. get_latest_price()
+   - Return current BTC price
+   - Show last known if market closed
+   
+4. calculate_price_change()
+   - Compare current vs previous day
+   - Return percentage change
+```
+
+**Dependencies:**
+- yfinance
+- pandas
+- datetime
+
+**Status:** ✅ Ready to implement
+
+---
+
+### 1.3 Utility Modules
+**Directory:** `utils/`
+
+#### `utils/metrics.py`
+```python
+FUNCTIONS:
+- calculate_rmse(actual, predicted)
+- calculate_mae(actual, predicted)
+- calculate_mape(actual, predicted)
+- get_model_accuracy_badge(mape)
+  → Returns: "High" (<2%), "Medium" (2-5%), "Low" (>5%)
+```
+
+#### `utils/alerts.py`
+```python
+FUNCTIONS:
+- check_price_alerts(current, previous, threshold=5.0)
+  → Returns: Alert object or None
+  
+- generate_alert_message(price_change_pct, direction)
+  → "🚨 BTC turun 7%! Consider buying"
+  → "🚀 BTC naik 8%! Take profit?"
+  
+- display_alert(alert_obj)
+  → Streamlit toast notification
+```
+
+#### `utils/export.py`
+```python
+FUNCTIONS:
+- prepare_export_dataframe(predictions_dict, sentiment_data)
+  → Returns: DataFrame with columns:
+    [Date, Actual_Price, SARIMAX_Pred, ARIMAX_Pred, LSTM_Pred, Sentiment_Score]
+    
+- export_to_csv(df, filename)
+  → Generate downloadable CSV
+```
+
+**Status:** ✅ Ready to implement
+
+---
+
+## 📋 Phase 2: Model Integration (Priority: HIGH)
+
+### 2.1 Prediction Engine
+**File:** `model_predictor.py`
+
+```python
+CLASSES:
+
+1. ModelPredictor (Base class)
+   - load_model()
+   - predict(data, forecast_days)
+   - get_metrics()
+
+2. SARIMAXPredictor(ModelPredictor)
+   - Handles SARIMAX model
+   - Pre-computed predictions for refit windows
+   
+3. ARIMAXPredictor(ModelPredictor)
+   - Handles ARIMAX model
+   - Pre-computed predictions for refit windows
+   
+4. LSTMPredictor(ModelPredictor)
+   - Handles LSTM model
+   - Pre-computed predictions for refit windows
+
+FUNCTIONS:
+
+- load_all_predictors()
+  → Returns: Dict of {model_name: predictor_instance}
+  
+- get_predictions(predictors, selected_models, refit_window, forecast_days)
+  → Returns: Dict of {model_name: prediction_array}
+  
+- cache_predictions(model_name, refit_window, predictions)
+  → Save to cache/model_refit.pkl
+  
+- load_cached_predictions(model_name, refit_window)
+  → Load from cache if exists
+```
+
+**Caching Strategy:**
+```
+cache/
+├── sarimax_1d.pkl   → Pre-computed with 1-day refit
+├── sarimax_7d.pkl   → Pre-computed with 7-day refit
+├── sarimax_14d.pkl  → Pre-computed with 14-day refit
+├── arimax_1d.pkl
+├── arimax_7d.pkl
+├── arimax_14d.pkl
+├── lstm_1d.pkl
+├── lstm_7d.pkl
+└── lstm_14d.pkl
+```
+
+**Status:** ✅ Ready to implement
+
+---
+
+## 📋 Phase 3: Dashboard UI (Priority: HIGH)
+
+### 3.1 Main Dashboard
+**File:** `app_v2.py`
+
+```python
+STRUCTURE:
+
+1. Page Config
+   - Title: "Bitcoin AI Trading Terminal"
+   - Layout: wide
+   - Dark theme CSS
+
+2. Session State Management
+   - models (loaded once)
+   - df_historical (cached)
+   - live_price (cached with TTL)
+   - selected_models (default: [])
+   - refit_window (default: 7)
+   - forecast_days (default: 30)
+   - auto_refresh (default: True)
+
+3. Sidebar
+   ├─ Logo & Title
+   ├─ Live Price Display
+   │  ├─ Current: $92,643.21
+   │  └─ Change: +2.35% ↑
+   ├─ Model Selection (multiselect)
+   │  ├─ [ ] SARIMAX
+   │  ├─ [ ] ARIMAX
+   │  └─ [ ] LSTM
+   ├─ Refit Window (selectbox)
+   │  ├─ 1 day
+   │  ├─ 7 days (default)
+   │  └─ 14 days
+   ├─ Forecast Horizon (slider)
+   │  └─ 7 to 90 days
+   ├─ Alert Threshold (slider)
+   │  └─ 1% to 20% (default: 5%)
+   ├─ Auto-Refresh Toggle
+   │  └─ [x] Enable (refresh every 5 min)
+   └─ Reload Models Button
+
+4. Main Content
+
+   4.1 Header Metrics (if models selected)
+   ┌─────────────────────────────────────────┐
+   │ Current Price | Sentiment | Last Update │
+   │  $92,643.21   |   -27.9%  |  2 min ago  │
+   └─────────────────────────────────────────┘
+
+   4.2 Price Alerts (if triggered)
+   ┌─────────────────────────────────────────┐
+   │ 🚨 BTC dropped 7.2%! Consider buying    │
+   └─────────────────────────────────────────┘
+
+   4.3 Interactive Chart
+   ┌─────────────────────────────────────────┐
+   │  [Plotly Chart]                         │
+   │  - Historical price (blue line)         │
+   │  - Selected model predictions (dashed)  │
+   │  - Zoom/Pan enabled                     │
+   │  - Date range selector                  │
+   └─────────────────────────────────────────┘
+
+   4.4 Model Comparison (Dynamic Columns)
+   
+   If 0 models selected:
+   ┌─────────────────────────────────────────┐
+   │ ℹ️ Select models from sidebar to start  │
+   └─────────────────────────────────────────┘
+   
+   If 1 model selected:
+   ┌─────────────────────────────────────────┐
+   │        SARIMAX (1,1,0)(0,0,0,7)        │
+   │        RMSE: 1862.16                    │
+   │        MAE: 1354.27                     │
+   │        MAPE: 1.94%                      │
+   │        Accuracy: High ✅                │
+   └─────────────────────────────────────────┘
+   
+   If 2 models selected:
+   ┌──────────────────┬──────────────────────┐
+   │    SARIMAX       │      ARIMAX          │
+   │    RMSE: 1862    │      RMSE: 1858      │
+   │    ...           │      ...             │
+   └──────────────────┴──────────────────────┘
+   
+   If 3 models selected:
+   ┌────────┬────────┬────────┐
+   │SARIMAX │ ARIMAX │  LSTM  │
+   │        │        │        │
+   └────────┴────────┴────────┘
+
+   4.5 Export Section
+   ┌─────────────────────────────────────────┐
+   │ 📊 Export Predictions                   │
+   │ [ Download CSV ]                        │
+   │ 150 rows • Last updated: 2 min ago      │
+   └─────────────────────────────────────────┘
+
+5. Footer
+   ├─ Disclaimer
+   ├─ Model info
+   └─ Last updated timestamp
+```
+
+**Status:** ✅ Ready to implement
+
+---
+
+## 📋 Phase 4: Pre-computation Script (Priority: MEDIUM)
+
+### 4.1 Cache Generator
+**File:** `precompute_predictions.py`
+
+```python
+PURPOSE:
+- Pre-compute predictions for all refit windows
+- Run this script after training models
+- Speeds up dashboard significantly
+
+PROCESS:
+1. Load all 3 models
+2. For each model:
+   - For each refit window (1, 7, 14):
+     - Generate predictions for 90 days
+     - Cache to pickle file
+3. Generate summary report
+
+USAGE:
+$ python precompute_predictions.py
+```
+
+**Status:** ✅ Ready to implement
+
+---
+
+## 📋 Phase 5: Testing & Optimization (Priority: MEDIUM)
+
+### 5.1 Testing Checklist
+
+```
+[ ] Model loading (all 3 models)
+[ ] Yahoo Finance data fetch
+[ ] Merge historical + live data
+[ ] Prediction generation (each refit window)
+[ ] Chart rendering (zoom/pan)
+[ ] Model selection (1, 2, 3 models)
+[ ] Dynamic columns (responsive)
+[ ] Export CSV (correct format)
+[ ] Price alerts (threshold trigger)
+[ ] Auto-refresh (background updates)
+[ ] Cache invalidation (stale data)
+[ ] Error handling (API failures)
+[ ] Mobile responsive
+```
+
+### 5.2 Performance Optimization
+
+```python
+TARGETS:
+- Initial load: < 3 seconds
+- Model selection change: < 1 second
+- Chart update: < 0.5 seconds
+- Export generation: < 2 seconds
+
+STRATEGIES:
+✅ Cache model loading (@st.cache_resource)
+✅ Cache data fetching (@st.cache_data with TTL)
+✅ Pre-compute predictions (pickle files)
+✅ Lazy load charts (only when models selected)
+✅ Debounce slider updates (300ms)
+```
+
+**Status:** ⏳ After implementation
+
+---
+
+## 📋 Phase 6: Deployment (Priority: LOW)
+
+### 6.1 Deployment Checklist
+
+```
+[ ] Update requirements.txt
+[ ] Add .streamlit/config.toml (theme settings)
+[ ] Test on Streamlit Cloud
+[ ] Environment variables (if needed)
+[ ] Monitor resource usage
+[ ] Set up error logging
+```
+
+### 6.2 Post-Deployment
+
+```
+[ ] User feedback collection
+[ ] Performance monitoring
+[ ] Bug fixes
+[ ] Feature requests prioritization
+```
+
+**Status:** ⏳ After local testing
+
+---
+
+## 🔧 Technical Stack
+
+### Core Dependencies
+```
+streamlit >= 1.31.0
+pandas >= 2.0.0
+numpy >= 1.24.0
+plotly >= 5.18.0
+yfinance >= 0.2.36
+joblib >= 1.3.0
+torch >= 2.1.0
+statsmodels >= 0.14.0
+scikit-learn >= 1.3.0
+```
+
+### Optional Dependencies
+```
+streamlit-autorefresh (for auto-refresh)
+```
+
+---
+
+## 📊 Success Metrics
+
+### User Experience
+- ✅ Dashboard loads in < 3 seconds
+- ✅ Model selection changes instantly
+- ✅ Charts are interactive (zoom/pan)
+- ✅ Clear visual feedback on all actions
+
+### Accuracy
+- ✅ Live price matches Yahoo Finance
+- ✅ Predictions match model outputs
+- ✅ Sentiment scores correctly displayed
+- ✅ Export CSV format is correct
+
+### Reliability
+- ✅ Handles API failures gracefully
+- ✅ No crashes on edge cases
+- ✅ Proper error messages
+- ✅ Cache invalidation works correctly
+
+---
+
+## 🚀 Implementation Order
+
+```
+Day 1 (4-6 hours):
+├─ config.py (30 min)
+├─ data_fetcher.py (1 hour)
+├─ utils/ modules (1.5 hours)
+├─ model_predictor.py (2 hours)
+└─ Testing individual components (1 hour)
+
+Day 2 (4-6 hours):
+├─ app_v2.py (3 hours)
+├─ precompute_predictions.py (1 hour)
+├─ Integration testing (1 hour)
+└─ Bug fixes + polish (1 hour)
+
+Day 3 (Optional):
+├─ Deployment to Streamlit Cloud
+├─ Performance tuning
+└─ Documentation updates
+```
+
+---
+
+## 📝 Notes
+
+1. **No Ensemble:** Each model prediction displayed independently
+2. **Refit Windows:** Pre-computed (not real-time training)
+3. **Live Data:** Yahoo Finance API with 1-hour cache
+4. **Alerts:** Toast notifications for price movements
+5. **Export:** CSV format with all predictions + sentiment
+
+---
+
+## ✅ Definition of Done
+
+- [ ] All models load successfully
+- [ ] Live data fetches correctly
+- [ ] Model selection works as expected
+- [ ] Charts are interactive
+- [ ] Export generates correct CSV
+- [ ] Alerts trigger properly
+- [ ] Auto-refresh works
+- [ ] Passes all tests
+- [ ] Deployed to Streamlit Cloud
+- [ ] User feedback collected
+
+---
+
+**Next Step:** Generate ARCHITECTURE.md for system design
